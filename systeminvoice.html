@@ -275,20 +275,44 @@
     <!-- TAMPILAN ADMIN -->
     <div id="adminView" class="hidden">
         
-        <!-- JUDUL & KOTAK TOTAL (TETAP DIAM SAAT SCROLL) -->
-        <div class="sticky-header">
-            <h2>PANEL INVOICE & TAGIHAN</h2>
-            <div class="sticky-summary">
-                <div class="summary-box summary-invoice">
-                    <div class="summary-label">🟢 INVOICE</div>
-                    <div class="summary-value" id="totalInvoiceText">Rp 0</div>
-                </div>
-                <div class="summary-box summary-tagihan">
-                    <div class="summary-label">🔴 TAGIHAN</div>
-                    <div class="summary-value" id="totalTagihanText">Rp 0</div>
-                </div>
-            </div>
+      <!-- JUDUL & KOTAK TOTAL (TETAP DIAM SAAT SCROLL) -->
+<div class="sticky-header">
+    <h2>PANEL INVOICE & TAGIHAN</h2>
+    <div class="sticky-summary">
+        <div class="summary-box summary-invoice">
+            <div class="summary-label">🟢 INVOICE</div>
+            <div class="summary-value" id="totalInvoiceText">Rp 0</div>
         </div>
+        <!-- Tambahkan onclick dan cursor pointer di kotak tagihan -->
+        <div class="summary-box summary-tagihan" onclick="bukaModalRincianTagihan()" style="cursor: pointer;" title="Klik untuk melihat rincian per nama">
+            <div class="summary-label">🔴 TAGIHAN </div>
+            <div class="summary-value" id="totalTagihanText">Rp 0</div>
+        </div>
+    </div>
+</div>
+
+<!-- POP-UP MODAL RINCIAN TAGIHAN PER NAMA -->
+<div id="modalRincianTagihan" style="display: none; position: fixed; z-index: 9999; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.6); align-items: center; justify-content: center;">
+    <div style="background: #ffffff; width: 90%; max-width: 420px; border-radius: 12px; padding: 18px; box-shadow: 0 10px 25px rgba(0,0,0,0.2); max-height: 80vh; display: flex; flex-direction: column;">
+        
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px;">
+            <h3 style="margin: 0; font-size: 16px; color: #dc2626;">🔴 Rincian Sisa Tagihan</h3>
+            <button onclick="tutupModalRincianTagihan()" style="background: none; border: none; font-size: 20px; font-weight: bold; color: #64748b; cursor: pointer;">&times;</button>
+        </div>
+
+        <!-- Daftar Nama & Total akan muncul di sini -->
+        <div id="isiRincianTagihan" style="overflow-y: auto; flex: 1;"></div>
+
+        <div style="border-top: 2px solid #f1f5f9; padding-top: 12px; margin-top: 12px; display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-weight: bold; color: #334155;">Grand Total:</span>
+            <span id="grandTotalRincianTagihan" style="font-weight: bold; font-size: 16px; color: #dc2626;">Rp 0</span>
+        </div>
+
+        <button onclick="tutupModalRincianTagihan()" style="margin-top: 14px; width: 100%; padding: 10px; background: #334155; color: #fff; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;">
+            Tutup
+        </button>
+    </div>
+</div>
         
         <!-- AREA YANG IKUT BERGERAK SAAT SCROLL -->
         <div class="card">
@@ -753,7 +777,7 @@
             });
         }
 
-      // Variabel penampung antrean konfirmasi
+// Variabel penampung antrean konfirmasi
 let listKonfirmasiAdmin = [];
 
 // --- LOGIKA TAMPILKAN, SETUJUI, & TOLAK PEMBAYARAN KASIR ---
@@ -769,9 +793,13 @@ function tampilkanModalKonfirmasiAdmin(daftarItem) {
     listKonfirmasiAdmin.forEach((item, idx) => {
         let pengajuan = item.nominalPengajuanKasir || 0;
         let sisaSetelahan = item.sisa - pengajuan;
+        let tanggalTampil = item.tanggal ? formatTanggalIndo(item.tanggal) : '-'; // <-- TAMBAHAN
 
         htmlContent += `
             <div style="background: #f8f9fa; border: 1px solid #ddd; border-radius: 8px; padding: 10px; margin: 10px 0;">
+                <div style="font-size: 12px; color: #555; margin-bottom: 2px;">
+                    📅 ${tanggalTampil}
+                </div>
                 <div style="font-weight: bold; color: #0288d1; margin-bottom: 4px;">
                     #${idx + 1}. ${item.keterangan}
                 </div>
@@ -925,7 +953,15 @@ onValue(dbRef, (snapshot) => {
     if (containerUtama) containerUtama.innerHTML = "";
 
     if (data) {
-        const entries = Object.entries(data).reverse();
+        // <-- UPGRADE: Urutkan berdasarkan item.tanggal (Terbaru di atas, terlama di bawah)
+        const entries = Object.entries(data).sort(([, a], [, b]) => {
+            const tglA = new Date(a.tanggal || 0).getTime();
+            const tglB = new Date(b.tanggal || 0).getTime();
+            
+            // Gunakan (tglB - tglA) agar tanggal terbaru di atas (Descending).
+            // Ubah menjadi (tglA - tglB) jika ingin tanggal terlama di atas (Ascending).
+            return tglB - tglA; 
+        });
 
         entries.forEach(([id, item]) => {
             const sisaNominal = Number(item.sisa) || 0;
@@ -944,11 +980,6 @@ onValue(dbRef, (snapshot) => {
                 antreanBaruBelumDilihat.push({ id, ...item });
             }
 
-            // FILTER: Jika sudah lunas (sisa <= 0) dan bukan menunggu konfirmasi, jangan ditampilkan lagi
-            if (sisaNominal <= 0 && item.status !== "Menunggu Konfirmasi") {
-                return;
-            }
-
             if (containerUtama) {
                 adaTransaksiDitampilkan = true;
 
@@ -959,6 +990,8 @@ onValue(dbRef, (snapshot) => {
                 let kolomAksi = "";
                 if (item.status === "Menunggu Konfirmasi") {
                     kolomAksi = `<span class="badge-menunggu-konfirmasi" onclick="bukaKonfirmasiManual('${id}')">BUTUH KONFIRMASI</span>`;
+                } else if (sisaNominal <= 0) {
+                    kolomAksi = `<span class="badge-lunas" style="background:#16a34a; color:#ffffff; padding:4px 10px; border-radius:5px; font-size:11px; font-weight:bold;">✅ LUNAS</span>`;
                 } else {
                     kolomAksi = `<span class="badge-belum-lunas-cicil" onclick="bukaCicilModal('${id}', ${item.total}, ${item.dibayar}, ${riwayatJson})">BELUM DIBAYAR</span>`;
                 }
@@ -1004,9 +1037,9 @@ onValue(dbRef, (snapshot) => {
         });
     }
 
-    // Jika semua data sudah lunas atau database kosong
+    // Jika database kosong
     if (containerUtama && !adaTransaksiDitampilkan) {
-        containerUtama.innerHTML = `<div style="text-align:center; padding:20px; color:#666;">Tidak ada transaksi yang belum lunas.</div>`;
+        containerUtama.innerHTML = `<div style="text-align:center; padding:20px; color:#666;">Belum ada data transaksi.</div>`;
     }
 
     // Tampilkan semua pengajuan sekaligus setelah perulangan selesai
@@ -1040,7 +1073,7 @@ onValue(dbRef, (snapshot) => {
             ? `<span style="background:#ff1744; color:#fff; padding:2px 8px; border-radius:4px;">✨ SEMUA LUNAS ✨</span>` 
             : "";
     }
-});   
+});
 
 
         // --- MODAL DIRUT ---
@@ -1233,6 +1266,89 @@ window.simpanEditTransaksi = function() {
         alert("Gagal mengedit transaksi: " + err.message);
     });
 };
+
+window.bukaModalRincianTagihan = function() {
+    const wadahList = document.getElementById("isiRincianTagihan");
+    const elGrandTotal = document.getElementById("grandTotalRincianTagihan");
+    
+    // Daftar nama yang dipatenkan
+    const daftarNamaPaten = ["TRINATA", "AGUS", "MISJAYA", "DONI", "SPW", "SJM"];
+
+    // Siapkan wadah awal untuk semua nama paten (nilai awal 0)
+    let rekapPerNama = {};
+    daftarNamaPaten.forEach((nama) => {
+        rekapPerNama[nama] = 0;
+    });
+    let totalLainnya = 0;
+    let grandTotal = 0;
+
+    // Ambil semua data dari cacheDataTransaksi
+    const semuaData = Object.values(cacheDataTransaksi || {});
+
+    semuaData.forEach((item) => {
+        const sisaNominal = Number(item.sisa) || 0;
+
+        // Filter hanya yang bertipe 'tagihan' dan belum lunas (sisa > 0)
+        if (item.tipe === 'tagihan' && sisaNominal > 0) {
+            const teksPencarian = `${item.nama || ""} ${item.keterangan || ""}`.toUpperCase();
+
+            // Cari apakah teks mengandung salah satu dari 6 nama paten (sebagai kata utuh)
+            const namaCocok = daftarNamaPaten.find((nama) => {
+                const regex = new RegExp(`\\b${nama}\\b`, "i");
+                return regex.test(teksPencarian);
+            });
+
+            if (namaCocok) {
+                rekapPerNama[namaCocok] += sisaNominal;
+            } else {
+                totalLainnya += sisaNominal;
+            }
+
+            grandTotal += sisaNominal;
+        }
+    });
+
+    // Ubah ke array untuk ditampilkan (urutkan dari total terbesar ke terkecil)
+    let daftarTampil = daftarNamaPaten
+        .map((nama) => ({ namaTampil: nama, totalSisa: rekapPerNama[nama] }))
+        .filter((row) => row.totalSisa > 0)
+        .sort((a, b) => b.totalSisa - a.totalSisa);
+
+    // Jika ada tagihan di luar 6 nama di atas, tampilkan di paling bawah sebagai "LAINNYA"
+    if (totalLainnya > 0) {
+        daftarTampil.push({ namaTampil: "LAINNYA", totalSisa: totalLainnya });
+    }
+
+    if (daftarTampil.length === 0) {
+        wadahList.innerHTML = `<div style="text-align:center; padding: 20px; color: #64748b;">Tidak ada sisa tagihan saat ini.</div>`;
+    } else {
+        let html = "";
+        daftarTampil.forEach((row) => {
+            html += `
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 8px; border-bottom: 1px dashed #e2e8f0;">
+                    <span style="font-weight: 700; color: #1e293b; font-size: 14px;">${row.namaTampil}</span>
+                    <span style="font-weight: bold; color: #dc2626; font-size: 14px;">Rp ${formatRupiah(row.totalSisa)}</span>
+                </div>
+            `;
+        });
+        wadahList.innerHTML = html;
+    }
+
+    elGrandTotal.innerText = `Rp ${formatRupiah(grandTotal)}`;
+    document.getElementById("modalRincianTagihan").style.display = "flex";
+};
+
+window.tutupModalRincianTagihan = function() {
+    document.getElementById("modalRincianTagihan").style.display = "none";
+};
+
+// Menutup modal jika user klik area gelap di luar kotak pop-up
+window.addEventListener("click", function(event) {
+    const modal = document.getElementById("modalRincianTagihan");
+    if (event.target === modal) {
+        window.tutupModalRincianTagihan();
+    }
+});
 
 // Hapus Transaksi dari Firebase
 window.hapusTransaksi = function(id) {
