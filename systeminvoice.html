@@ -561,6 +561,16 @@
             { kode: "#16a34a", nama: "HIJAU" }
         ];
 
+        let idxWarnaGlobal = 0;
+
+// Pantau perubahan urutan warna langsung dari Firebase (real-time)
+const warnaRef = ref(db, 'invoiceBBS/pengaturan/idxWarna');
+onValue(warnaRef, (snapshot) => {
+    const val = snapshot.val();
+    idxWarnaGlobal = typeof val === 'number' ? val : 0;
+});
+
+
         function formatRupiah(angka) {
             if (!angka) return "0";
             let number_string = angka.toString().replace(/[^,\d]/g, ""),
@@ -783,10 +793,9 @@
                 .sort((a, b) => new Date(a.tanggal || 0).getTime() - new Date(b.tanggal || 0).getTime());
         }
 
-        function getBatchWarnaSaatIni() {
-            const idx = Number(localStorage.getItem("idxWarnaInvoiceBBS")) || 0;
-            return URUTAN_WARNA_BATCH[idx % URUTAN_WARNA_BATCH.length];
-        }
+      function getBatchWarnaSaatIni() {
+    return URUTAN_WARNA_BATCH[idxWarnaGlobal % URUTAN_WARNA_BATCH.length];
+}
 
         function renderPreviewAlokasiFIFO(nominalBayar) {
             const wadah = document.getElementById("previewAlokasiFIFO");
@@ -876,8 +885,7 @@
                 return alert("Tidak ada invoice yang belum lunas!");
             }
 
-            const idxWarna = Number(localStorage.getItem("idxWarnaInvoiceBBS")) || 0;
-            const warnaBatch = URUTAN_WARNA_BATCH[idxWarna % URUTAN_WARNA_BATCH.length];
+            const warnaBatch = URUTAN_WARNA_BATCH[idxWarnaGlobal % URUTAN_WARNA_BATCH.length];
             const waktuNow = getWaktuSekarang();
             const tglHariIni = new Date().toISOString().split('T')[0];
 
@@ -931,7 +939,8 @@
             try {
                 await Promise.all(promises);
                 // Putar indeks warna untuk pembayaran berikutnya (Biru -> Hijau -> Biru)
-                localStorage.setItem("idxWarnaInvoiceBBS", (idxWarna + 1).toString());
+                const idxBerikutnya = idxWarnaGlobal + 1;
+                await set(ref(db, 'invoiceBBS/pengaturan/idxWarna'), idxBerikutnya);
 
                 let pesan = `✅ Pembayaran Rp ${formatRupiah(nominalAwal)} berhasil dialokasikan (Warna: ${warnaBatch.nama})!\n\n` + ringkasan.join("\n");
                 if (sisaUang > 0) {
