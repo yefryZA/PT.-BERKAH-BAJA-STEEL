@@ -279,10 +279,11 @@
 <div class="sticky-header">
     <h2>PANEL INVOICE & TAGIHAN</h2>
     <div class="sticky-summary">
-        <div class="summary-box summary-invoice">
-            <div class="summary-label">🟢 INVOICE</div>
-            <div class="summary-value" id="totalInvoiceText">Rp 0</div>
-        </div>
+        <!-- Tambahkan onclick dan cursor pointer di kotak invoice -->
+<div class="summary-box summary-invoice" onclick="bukaModalBayarOtomatisInvoice()" style="cursor: pointer;" title="Klik untuk input pembayaran invoice otomatis (FIFO)">
+    <div class="summary-label">🟢 INVOICE</div>
+    <div class="summary-value" id="totalInvoiceText">Rp 0</div>
+</div>
         <!-- Tambahkan onclick dan cursor pointer di kotak tagihan -->
         <div class="summary-box summary-tagihan" onclick="bukaModalRincianTagihan()" style="cursor: pointer;" title="Klik untuk melihat rincian per nama">
             <div class="summary-label">🔴 TAGIHAN </div>
@@ -519,7 +520,7 @@
         }
     </script>
 
-    <!-- SCRIPT FIREBASE & UTILS -->
+   <!-- SCRIPT FIREBASE & UTILS -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
         import { getDatabase, ref, push, set, update, remove, onValue } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
@@ -553,6 +554,12 @@
 
         let targetKonfirmasiId = null;
         let itemKonfirmasiData = null;
+
+        // Urutan warna bergantian untuk pembayaran FIFO Invoice (Biru <-> Hijau)
+        const URUTAN_WARNA_BATCH = [
+            { kode: "#2563eb", nama: "BIRU" },
+            { kode: "#16a34a", nama: "HIJAU" }
+        ];
 
         function formatRupiah(angka) {
             if (!angka) return "0";
@@ -688,14 +695,12 @@
                 try {
                     await Promise.all(promises);
 
-                    // 🔔 KIRIM EMAIL CUKUP 1 KALI DENGAN TOTAL AKUMULASI
                     if (tipe === 'tagihan' && totalAkumulasiSemua > 0) {
                         kirimEmailKeKasir(totalAkumulasiSemua);
                     }
 
                     alert("Semua transaksi berhasil disimpan!");
                     
-                    // Reset Form ke Tampilan Awal 1 Baris
                     form.reset();
                     document.getElementById("itemsContainer").innerHTML = `
                         <div class="item-row">
@@ -729,7 +734,217 @@
             });
         }
 
-        // --- BUKA POP-UP CICILAN ---
+        // --- FITUR BARU: MODAL BAYAR OTOMATIS INVOICE (FIFO) ---
+        function pastikanModalBayarOtomatisAda() {
+            if (document.getElementById("modalBayarOtomatisInvoice")) return;
+
+            const modalHTML = `
+                <div id="modalBayarOtomatisInvoice" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:9999; justify-content:center; align-items:center; padding:16px;">
+                    <div style="background:#fff; width:100%; max-width:440px; border-radius:12px; padding:20px; box-shadow:0 10px 25px rgba(0,0,0,0.2); max-height:90vh; overflow-y:auto;">
+                        <h3 style="margin:0 0 6px 0; color:#0f172a; font-size:17px;">⚡ Bayar Otomatis Invoice (FIFO)</h3>
+                        <p style="margin:0 0 12px 0; font-size:12px; color:#64748b;">
+                            Uang yang dimasukkan akan otomatis melunasi invoice <b>paling lama</b> terlebih dahulu.
+                        </p>
+                        <div id="infoWarnaBatchSekarang" style="font-size:12px; padding:8px 10px; border-radius:6px; margin-bottom:12px; font-weight:bold;"></div>
+
+                        <label style="font-size:13px; font-weight:bold; color:#334155;">Nominal Pembayaran Buyer (Rp):</label>
+                        <input type="text" id="inputNominalBayarOtomatis" placeholder="Contoh: 55.000.000" style="width:100%; padding:10px; margin-top:4px; margin-bottom:12px; border:1px solid #cbd5e1; border-radius:8px; font-size:16px; font-weight:bold; box-sizing:border-box;">
+
+                        <div id="previewAlokasiFIFO" style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:8px; padding:10px; margin-bottom:14px; font-size:12px; color:#334155; max-height:180px; overflow-y:auto;">
+                            Masukkan nominal untuk melihat simulasi pemotongan invoice...
+                        </div>
+
+                        <div style="display:flex; gap:8px;">
+                            <button type="button" onclick="tutupModalBayarOtomatisInvoice()" style="flex:1; padding:10px; border:none; border-radius:8px; background:#e2e8f0; color:#334155; font-weight:bold; cursor:pointer;">Batal</button>
+                            <button type="button" onclick="eksekusiBayarOtomatisInvoice()" style="flex:1; padding:10px; border:none; border-radius:8px; background:#16a34a; color:#fff; font-weight:bold; cursor:pointer;">✅ Proses Bayar</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+            document.body.insertAdjacentHTML("beforeend", modalHTML);
+
+            const inputEl = document.getElementById("inputNominalBayarOtomatis");
+            inputEl.addEventListener("input", function() {
+                const angkaMurni = this.value.replace(/[^0-9]/g, "");
+                this.value = angkaMurni ? formatRupiah(angkaMurni) : "";
+                renderPreviewAlokasiFIFO(Number(angkaMurni) || 0);
+            });
+
+            // Tutup jika klik area gelap di luar modal
+            document.getElementById("modalBayarOtomatisInvoice").addEventListener("click", function(e) {
+                if (e.target === this) window.tutupModalBayarOtomatisInvoice();
+            });
+        }
+
+        function getDaftarInvoiceBelumLunasFIFO() {
+            return Object.entries(cacheDataTransaksi || {})
+                .map(([id, item]) => ({ id, ...item }))
+                .filter(item => item.tipe === 'invoice' && (Number(item.sisa) || 0) > 0)
+                .sort((a, b) => new Date(a.tanggal || 0).getTime() - new Date(b.tanggal || 0).getTime());
+        }
+
+        function getBatchWarnaSaatIni() {
+            const idx = Number(localStorage.getItem("idxWarnaInvoiceBBS")) || 0;
+            return URUTAN_WARNA_BATCH[idx % URUTAN_WARNA_BATCH.length];
+        }
+
+        function renderPreviewAlokasiFIFO(nominalBayar) {
+            const wadah = document.getElementById("previewAlokasiFIFO");
+            if (!wadah) return;
+
+            if (!nominalBayar || nominalBayar <= 0) {
+                wadah.innerHTML = "Masukkan nominal untuk melihat simulasi pemotongan invoice...";
+                return;
+            }
+
+            const daftarInvoice = getDaftarInvoiceBelumLunasFIFO();
+            if (daftarInvoice.length === 0) {
+                wadah.innerHTML = `<span style="color:#dc2626; font-weight:bold;">Tidak ada invoice yang belum lunas.</span>`;
+                return;
+            }
+
+            const warnaBatch = getBatchWarnaSaatIni();
+            let sisaUang = nominalBayar;
+            let html = "";
+
+            for (const inv of daftarInvoice) {
+                if (sisaUang <= 0) break;
+                const sisaInv = Number(inv.sisa) || 0;
+                const tglTampil = inv.tanggal ? formatTanggalIndo(inv.tanggal) : "-";
+
+                if (sisaUang >= sisaInv) {
+                    sisaUang -= sisaInv;
+                    html += `
+                        <div style="padding:6px 0; border-bottom:1px solid #e2e8f0;">
+                            <div style="font-weight:bold; color:#0f172a;">${inv.keterangan} <span style="font-weight:normal; color:#64748b;">(${tglTampil})</span></div>
+                            <div style="color:${warnaBatch.kode}; font-weight:bold;">→ LUNAS (Rp ${formatRupiah(sisaInv)})</div>
+                        </div>
+                    `;
+                } else {
+                    const sisaSetelah = sisaInv - sisaUang;
+                    html += `
+                        <div style="padding:6px 0; border-bottom:1px solid #e2e8f0;">
+                            <div style="font-weight:bold; color:#0f172a;">${inv.keterangan} <span style="font-weight:normal; color:#64748b;">(${tglTampil})</span></div>
+                            <div style="color:${warnaBatch.kode}; font-weight:bold;">→ Cicil Rp ${formatRupiah(sisaUang)} <span style="color:#dc2626;">(Sisa: Rp ${formatRupiah(sisaSetelah)})</span></div>
+                        </div>
+                    `;
+                    sisaUang = 0;
+                }
+            }
+
+            if (sisaUang > 0) {
+                html += `<div style="margin-top:8px; color:#d97706; font-weight:bold;">⚠️ Kelebihan bayar: Rp ${formatRupiah(sisaUang)} (melebihi total sisa invoice)</div>`;
+            }
+
+            wadah.innerHTML = html;
+        }
+
+        window.bukaModalBayarOtomatisInvoice = function() {
+            pastikanModalBayarOtomatisAda();
+            const daftarInvoice = getDaftarInvoiceBelumLunasFIFO();
+            if (daftarInvoice.length === 0) {
+                return alert("Semua invoice sudah lunas!");
+            }
+
+            const warnaBatch = getBatchWarnaSaatIni();
+            const infoWarna = document.getElementById("infoWarnaBatchSekarang");
+            infoWarna.style.color = warnaBatch.kode;
+            infoWarna.style.background = warnaBatch.kode === "#2563eb" ? "#eff6ff" : "#f0fdf4";
+            infoWarna.style.border = `1px solid ${warnaBatch.kode}`;
+            infoWarna.innerHTML = `🎨 Penanda warna gelombang pembayaran ini: ${warnaBatch.nama}`;
+
+            document.getElementById("inputNominalBayarOtomatis").value = "";
+            document.getElementById("previewAlokasiFIFO").innerHTML = "Masukkan nominal untuk melihat simulasi pemotongan invoice...";
+            document.getElementById("modalBayarOtomatisInvoice").style.display = "flex";
+        };
+
+        window.tutupModalBayarOtomatisInvoice = function() {
+            const modal = document.getElementById("modalBayarOtomatisInvoice");
+            if (modal) modal.style.display = "none";
+        };
+
+        window.eksekusiBayarOtomatisInvoice = async function() {
+            const inputStr = document.getElementById("inputNominalBayarOtomatis").value;
+            const nominalAwal = parseFloat(inputStr.replace(/\./g, '').replace(/[^0-9]/g, '')) || 0;
+
+            if (nominalAwal <= 0) {
+                return alert("Masukkan nominal pembayaran yang valid!");
+            }
+
+            const daftarInvoice = getDaftarInvoiceBelumLunasFIFO();
+            if (daftarInvoice.length === 0) {
+                return alert("Tidak ada invoice yang belum lunas!");
+            }
+
+            const idxWarna = Number(localStorage.getItem("idxWarnaInvoiceBBS")) || 0;
+            const warnaBatch = URUTAN_WARNA_BATCH[idxWarna % URUTAN_WARNA_BATCH.length];
+            const waktuNow = getWaktuSekarang();
+            const tglHariIni = new Date().toISOString().split('T')[0];
+
+            let sisaUang = nominalAwal;
+            let promises = [];
+            let ringkasan = [];
+
+            for (const inv of daftarInvoice) {
+                if (sisaUang <= 0) break;
+
+                const sisaInv = Number(inv.sisa) || 0;
+                const dibayarSebelumnya = Number(inv.dibayar) || 0;
+                const totalInv = Number(inv.total) || 0;
+                const riwayatBaru = inv.riwayat ? Object.values(inv.riwayat) : [];
+
+                let dibayarUntukIni = 0;
+                let sisaBaru = 0;
+
+                if (sisaUang >= sisaInv) {
+                    dibayarUntukIni = sisaInv;
+                    sisaUang -= sisaInv;
+                    sisaBaru = 0;
+                    ringkasan.push(`• ${inv.keterangan}: LUNAS (Rp ${formatRupiah(dibayarUntukIni)})`);
+                } else {
+                    dibayarUntukIni = sisaUang;
+                    sisaBaru = sisaInv - sisaUang;
+                    sisaUang = 0;
+                    ringkasan.push(`• ${inv.keterangan}: Cicil Rp ${formatRupiah(dibayarUntukIni)} (Sisa Rp ${formatRupiah(sisaBaru)})`);
+                }
+
+                riwayatBaru.push({
+                    waktu: waktuNow,
+                    nominal: dibayarUntukIni,
+                    warna: warnaBatch.kode
+                });
+
+                const totalBaruDibayar = dibayarSebelumnya + dibayarUntukIni;
+                const statusBaru = sisaBaru <= 0 ? "Lunas" : "Belum Dibayar";
+                const tglLunasBaru = sisaBaru <= 0 ? tglHariIni : "-";
+
+                const itemRef = ref(db, 'invoiceBBS/transaksi/' + inv.id);
+                promises.push(update(itemRef, {
+                    dibayar: totalBaruDibayar,
+                    sisa: sisaBaru < 0 ? 0 : sisaBaru,
+                    status: statusBaru,
+                    tglLunas: tglLunasBaru,
+                    riwayat: riwayatBaru
+                }));
+            }
+
+            try {
+                await Promise.all(promises);
+                // Putar indeks warna untuk pembayaran berikutnya (Biru -> Hijau -> Biru)
+                localStorage.setItem("idxWarnaInvoiceBBS", (idxWarna + 1).toString());
+
+                let pesan = `✅ Pembayaran Rp ${formatRupiah(nominalAwal)} berhasil dialokasikan (Warna: ${warnaBatch.nama})!\n\n` + ringkasan.join("\n");
+                if (sisaUang > 0) {
+                    pesan += `\n\n⚠️ Ada kelebihan bayar sebesar Rp ${formatRupiah(sisaUang)}.`;
+                }
+                alert(pesan);
+                tutupModalBayarOtomatisInvoice();
+            } catch (error) {
+                alert("Gagal memproses pembayaran otomatis: " + error.message);
+            }
+        };
+
+        // --- BUKA POP-UP CICILAN MANUAL ---
         window.bukaCicilModal = function(id, totalSekarang, dibayarSekarang, riwayatLama) {
             activeCicilId = id;
             activeTotal = totalSekarang;
@@ -777,399 +992,376 @@
             });
         }
 
-// Variabel penampung antrean konfirmasi
-let listKonfirmasiAdmin = [];
+        // Variabel penampung antrean konfirmasi
+        let listKonfirmasiAdmin = [];
 
-// --- LOGIKA TAMPILKAN, SETUJUI, & TOLAK PEMBAYARAN KASIR ---
-function tampilkanModalKonfirmasiAdmin(daftarItem) {
-    listKonfirmasiAdmin = daftarItem;
-    const container = document.getElementById("listKonfirmasiAdmin");
-    const badgeJumlah = document.getElementById("jumlahKonfirmasiAdmin");
-    
-    if (badgeJumlah) badgeJumlah.textContent = listKonfirmasiAdmin.length;
-
-    let htmlContent = "";
-
-    listKonfirmasiAdmin.forEach((item, idx) => {
-        let pengajuan = item.nominalPengajuanKasir || 0;
-        let sisaSetelahan = item.sisa - pengajuan;
-        let tanggalTampil = item.tanggal ? formatTanggalIndo(item.tanggal) : '-'; // <-- TAMBAHAN
-
-        htmlContent += `
-            <div style="background: #f8f9fa; border: 1px solid #ddd; border-radius: 8px; padding: 10px; margin: 10px 0;">
-                <div style="font-size: 12px; color: #555; margin-bottom: 2px;">
-                    📅 ${tanggalTampil}
-                </div>
-                <div style="font-weight: bold; color: #0288d1; margin-bottom: 4px;">
-                    #${idx + 1}. ${item.keterangan}
-                </div>
-                <div>Total Tagihan: <b>Rp ${formatRupiah(item.total)}</b></div>
-                <div>Sisa Saat Ini: <b>Rp ${formatRupiah(item.sisa)}</b></div>
-                <hr style="border:0.5px dashed #ccc; margin: 6px 0;">
-                <div>Nominal Dibayar Kasir: <b style="color:green; font-size:15px;">Rp ${formatRupiah(pengajuan)}</b></div>
-                <div style="margin-bottom: 10px;">Sisa Setelah Bayar: <b style="color:red;">Rp ${formatRupiah(sisaSetelahan < 0 ? 0 : sisaSetelahan)}</b></div>
-                
-                <div style="display: flex; gap: 8px;">
-                    <button class="btn btn-success" onclick="setujuiPembayaranKasir('${item.id}')" style="flex: 1; padding: 8px; font-size: 13px;">
-                        ✅ Setujui
-                    </button>
-                    <button class="btn btn-danger" onclick="tolakPembayaranKasir('${item.id}')" style="flex: 1; padding: 8px; font-size: 13px;">
-                        ❌ Tolak
-                    </button>
-                </div>
-            </div>
-        `;
-    });
-
-    container.innerHTML = htmlContent;
-    document.getElementById("modalKonfirmasiAdmin").style.display = "block";
-}
-
-// Fungsi jika admin mengklik badge "BUTUH KONFIRMASI" secara manual di card
-window.bukaKonfirmasiManual = function(idKlik) {
-    let semuaMenunggu = [];
-    Object.entries(cacheDataTransaksi).forEach(([id, item]) => {
-        if (item.status === "Menunggu Konfirmasi") {
-            if (id === idKlik) {
-                semuaMenunggu.unshift({ id, ...item }); // Taruh item yang diklik di urutan paling atas
-            } else {
-                semuaMenunggu.push({ id, ...item });
-            }
-        }
-    });
-
-    if (semuaMenunggu.length > 0) {
-        tampilkanModalKonfirmasiAdmin(semuaMenunggu);
-    }
-}
-
-window.tutupModalKonfirmasiAdmin = function() {
-    listKonfirmasiAdmin.forEach(item => {
-        const itemRef = ref(db, 'invoiceBBS/transaksi/' + item.id);
-        update(itemRef, { notifAdminDilihat: true });
-    });
-    document.getElementById("modalKonfirmasiAdmin").style.display = "none";
-}
-
-window.setujuiPembayaranKasir = function(id) {
-    const itemKonfirmasiData = cacheDataTransaksi[id];
-    if (!itemKonfirmasiData) return;
-
-    let dibayarKasir = itemKonfirmasiData.nominalPengajuanKasir || 0;
-    let totalBaruDibayar = (itemKonfirmasiData.dibayar || 0) + dibayarKasir;
-    let sisaBaru = itemKonfirmasiData.total - totalBaruDibayar;
-    
-    let statusBaru = sisaBaru <= 0 ? "Lunas" : "Belum Dibayar";
-    let tglLunasBaru = sisaBaru <= 0 ? new Date().toISOString().split('T')[0] : "-";
-
-    let riwayatBaru = itemKonfirmasiData.riwayat ? Object.values(itemKonfirmasiData.riwayat) : [];
-    riwayatBaru.push({
-        waktu: getWaktuSekarang(),
-        nominal: dibayarKasir
-    });
-
-    const itemRef = ref(db, 'invoiceBBS/transaksi/' + id);
-    update(itemRef, {
-        dibayar: totalBaruDibayar,
-        sisa: sisaBaru < 0 ? 0 : sisaBaru,
-        status: statusBaru,
-        tglLunas: tglLunasBaru,
-        riwayat: riwayatBaru,
-        nominalPengajuanKasir: null,
-        notifAdminDilihat: true
-    }).then(() => {
-        alert(`Pembayaran "${itemKonfirmasiData.keterangan}" berhasil disetujui & dicatat!`);
-        // Jika modal dibuka manual & masih ada antrean lain, refresh tampilan modalnya
-        let sisaAntrean = listKonfirmasiAdmin.filter(x => x.id !== id);
-        if (sisaAntrean.length > 0) {
-            tampilkanModalKonfirmasiAdmin(sisaAntrean);
-        } else {
-            document.getElementById("modalKonfirmasiAdmin").style.display = "none";
-        }
-    }).catch((err) => {
-        alert("Gagal menyetujui: " + err.message);
-    });
-}
-
-window.tolakPembayaranKasir = function(id) {
-    const itemKonfirmasiData = cacheDataTransaksi[id];
-    if (!itemKonfirmasiData) return;
-
-    const itemRef = ref(db, 'invoiceBBS/transaksi/' + id);
-    update(itemRef, {
-        status: "Belum Dibayar",
-        nominalPengajuanKasir: null,
-        notifAdminDilihat: true
-    }).then(() => {
-        alert(`Pembayaran "${itemKonfirmasiData.keterangan}" dari kasir ditolak.`);
-        let sisaAntrean = listKonfirmasiAdmin.filter(x => x.id !== id);
-        if (sisaAntrean.length > 0) {
-            tampilkanModalKonfirmasiAdmin(sisaAntrean);
-        } else {
-            document.getElementById("modalKonfirmasiAdmin").style.display = "none";
-        }
-    }).catch((err) => {
-        alert("Gagal menolak: " + err.message);
-    });
-}
-
-// --- HAPUS DATA ---
-window.konfirmasiHapus = function(id, keterangan, total) {
-    targetHapusId = id;
-    document.getElementById("dangerInfoText").innerHTML = `Data: <b>${keterangan}</b><br>Total: <b>Rp ${formatRupiah(total)}</b><br><br>Data lunas ini akan dihapus permanen.`;
-    document.getElementById("dangerModal").style.display = "block";
-}
-
-window.tutupDangerModal = function() {
-    targetHapusId = null;
-    document.getElementById("dangerModal").style.display = "none";
-}
-
-window.eksekusiHapusData = function() {
-    if (!targetHapusId) return;
-
-    const itemRef = ref(db, 'invoiceBBS/transaksi/' + targetHapusId);
-    remove(itemRef).then(() => {
-        tutupDangerModal();
-        alert("Data berhasil dihapus dari sistem.");
-    }).catch((error) => {
-        alert("Gagal menghapus data: " + error.message);
-        tutupDangerModal();
-    });
-}
-
-// --- LISTENER REALTIME FIREBASE ---
-const dbRef = ref(db, 'invoiceBBS/transaksi');
-onValue(dbRef, (snapshot) => {
-    const data = snapshot.val();
-    cacheDataTransaksi = data || {};
-    
-    let sisaInv = 0, countInv = 0;
-    let sisaTag = 0, countTag = 0;
-    let antreanBaruBelumDilihat = [];
-    let adaTransaksiDitampilkan = false;
-    
-    const containerUtama = document.getElementById("dataTable");
-    if (containerUtama) containerUtama.innerHTML = "";
-
-    if (data) {
-        // <-- UPGRADE: Urutkan berdasarkan item.tanggal (Terbaru di atas, terlama di bawah)
-        const entries = Object.entries(data).sort(([, a], [, b]) => {
-            const tglA = new Date(a.tanggal || 0).getTime();
-            const tglB = new Date(b.tanggal || 0).getTime();
+        // --- LOGIKA TAMPILKAN, SETUJUI, & TOLAK PEMBAYARAN KASIR ---
+        function tampilkanModalKonfirmasiAdmin(daftarItem) {
+            listKonfirmasiAdmin = daftarItem;
+            const container = document.getElementById("listKonfirmasiAdmin");
+            const badgeJumlah = document.getElementById("jumlahKonfirmasiAdmin");
             
-            // Gunakan (tglB - tglA) agar tanggal terbaru di atas (Descending).
-            // Ubah menjadi (tglA - tglB) jika ingin tanggal terlama di atas (Ascending).
-            return tglB - tglA; 
-        });
+            if (badgeJumlah) badgeJumlah.textContent = listKonfirmasiAdmin.length;
 
-        entries.forEach(([id, item]) => {
-            const sisaNominal = Number(item.sisa) || 0;
+            let htmlContent = "";
 
-            // Hitung total sisa yang belum lunas saja
-            if (item.tipe === 'invoice') {
-                if (sisaNominal > 0) sisaInv += sisaNominal;
-                countInv++;
-            } else if (item.tipe === 'tagihan') {
-                if (sisaNominal > 0) sisaTag += sisaNominal;
-                countTag++;
-            }
+            listKonfirmasiAdmin.forEach((item, idx) => {
+                let pengajuan = item.nominalPengajuanKasir || 0;
+                let sisaSetelahan = item.sisa - pengajuan;
+                let tanggalTampil = item.tanggal ? formatTanggalIndo(item.tanggal) : '-';
 
-            // Kumpulkan semua pengajuan kasir yang belum dilihat admin
-            if (item.status === "Menunggu Konfirmasi" && item.notifAdminDilihat === false) {
-                antreanBaruBelumDilihat.push({ id, ...item });
-            }
+                htmlContent += `
+                    <div style="background: #f8f9fa; border: 1px solid #ddd; border-radius: 8px; padding: 10px; margin: 10px 0;">
+                        <div style="font-size: 12px; color: #555; margin-bottom: 2px;">
+                            📅 ${tanggalTampil}
+                        </div>
+                        <div style="font-weight: bold; color: #0288d1; margin-bottom: 4px;">
+                            #${idx + 1}. ${item.keterangan}
+                        </div>
+                        <div>Total Tagihan: <b>Rp ${formatRupiah(item.total)}</b></div>
+                        <div>Sisa Saat Ini: <b>Rp ${formatRupiah(item.sisa)}</b></div>
+                        <hr style="border:0.5px dashed #ccc; margin: 6px 0;">
+                        <div>Nominal Dibayar Kasir: <b style="color:green; font-size:15px;">Rp ${formatRupiah(pengajuan)}</b></div>
+                        <div style="margin-bottom: 10px;">Sisa Setelah Bayar: <b style="color:red;">Rp ${formatRupiah(sisaSetelahan < 0 ? 0 : sisaSetelahan)}</b></div>
+                        
+                        <div style="display: flex; gap: 8px;">
+                            <button class="btn btn-success" onclick="setujuiPembayaranKasir('${item.id}')" style="flex: 1; padding: 8px; font-size: 13px;">
+                                ✅ Setujui
+                            </button>
+                            <button class="btn btn-danger" onclick="tolakPembayaranKasir('${item.id}')" style="flex: 1; padding: 8px; font-size: 13px;">
+                                ❌ Tolak
+                            </button>
+                        </div>
+                    </div>
+                `;
+            });
 
-            if (containerUtama) {
-                adaTransaksiDitampilkan = true;
+            container.innerHTML = htmlContent;
+            document.getElementById("modalKonfirmasiAdmin").style.display = "block";
+        }
 
-                let riwayatJson = item.riwayat ? JSON.stringify(item.riwayat).replace(/"/g, '&quot;') : '[]';
-                let tipeClass = item.tipe === 'invoice' ? 'badge-invoice' : 'badge-tagihan';
-                let tipeText = item.tipe === 'invoice' ? 'INVOICE' : 'TAGIHAN';
-
-                let kolomAksi = "";
+        window.bukaKonfirmasiManual = function(idKlik) {
+            let semuaMenunggu = [];
+            Object.entries(cacheDataTransaksi).forEach(([id, item]) => {
                 if (item.status === "Menunggu Konfirmasi") {
-                    kolomAksi = `<span class="badge-menunggu-konfirmasi" onclick="bukaKonfirmasiManual('${id}')">BUTUH KONFIRMASI</span>`;
-                } else if (sisaNominal <= 0) {
-                    kolomAksi = `<span class="badge-lunas" style="background:#16a34a; color:#ffffff; padding:4px 10px; border-radius:5px; font-size:11px; font-weight:bold;">✅ LUNAS</span>`;
+                    if (id === idKlik) {
+                        semuaMenunggu.unshift({ id, ...item });
+                    } else {
+                        semuaMenunggu.push({ id, ...item });
+                    }
+                }
+            });
+
+            if (semuaMenunggu.length > 0) {
+                tampilkanModalKonfirmasiAdmin(semuaMenunggu);
+            }
+        }
+
+        window.tutupModalKonfirmasiAdmin = function() {
+            listKonfirmasiAdmin.forEach(item => {
+                const itemRef = ref(db, 'invoiceBBS/transaksi/' + item.id);
+                update(itemRef, { notifAdminDilihat: true });
+            });
+            document.getElementById("modalKonfirmasiAdmin").style.display = "none";
+        }
+
+        window.setujuiPembayaranKasir = function(id) {
+            const itemKonfirmasiData = cacheDataTransaksi[id];
+            if (!itemKonfirmasiData) return;
+
+            let dibayarKasir = itemKonfirmasiData.nominalPengajuanKasir || 0;
+            let totalBaruDibayar = (itemKonfirmasiData.dibayar || 0) + dibayarKasir;
+            let sisaBaru = itemKonfirmasiData.total - totalBaruDibayar;
+            
+            let statusBaru = sisaBaru <= 0 ? "Lunas" : "Belum Dibayar";
+            let tglLunasBaru = sisaBaru <= 0 ? new Date().toISOString().split('T')[0] : "-";
+
+            let riwayatBaru = itemKonfirmasiData.riwayat ? Object.values(itemKonfirmasiData.riwayat) : [];
+            riwayatBaru.push({
+                waktu: getWaktuSekarang(),
+                nominal: dibayarKasir
+            });
+
+            const itemRef = ref(db, 'invoiceBBS/transaksi/' + id);
+            update(itemRef, {
+                dibayar: totalBaruDibayar,
+                sisa: sisaBaru < 0 ? 0 : sisaBaru,
+                status: statusBaru,
+                tglLunas: tglLunasBaru,
+                riwayat: riwayatBaru,
+                nominalPengajuanKasir: null,
+                notifAdminDilihat: true
+            }).then(() => {
+                alert(`Pembayaran "${itemKonfirmasiData.keterangan}" berhasil disetujui & dicatat!`);
+                let sisaAntrean = listKonfirmasiAdmin.filter(x => x.id !== id);
+                if (sisaAntrean.length > 0) {
+                    tampilkanModalKonfirmasiAdmin(sisaAntrean);
                 } else {
-                    kolomAksi = `<span class="badge-belum-lunas-cicil" onclick="bukaCicilModal('${id}', ${item.total}, ${item.dibayar}, ${riwayatJson})">BELUM DIBAYAR</span>`;
+                    document.getElementById("modalKonfirmasiAdmin").style.display = "none";
                 }
+            }).catch((err) => {
+                alert("Gagal menyetujui: " + err.message);
+            });
+        }
 
-                // Tombol tambahan Edit & Hapus
-                let tombolEditHapus = `
-                    <div style="display: flex; gap: 6px;">
-                        <button onclick="bukaEditModal('${id}')" style="background:#f59e0b; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-size:12px; font-weight:bold; cursor:pointer;">✏️ Edit</button>
-                        <button onclick="hapusTransaksi('${id}')" style="background:#ef4444; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-size:12px; font-weight:bold; cursor:pointer;">🗑️ Hapus</button>
-                    </div>
-                `;
+        window.tolakPembayaranKasir = function(id) {
+            const itemKonfirmasiData = cacheDataTransaksi[id];
+            if (!itemKonfirmasiData) return;
 
-                let listRiwayatAdmin = "";
-                let listRiwayat = item.riwayat ? Object.values(item.riwayat) : [];
-                if (listRiwayat.length > 0) {
-                    listRiwayat.forEach((r) => {
-                        listRiwayatAdmin += `<div style="font-size:11px; color:#555; margin-top:2px;">• ${r.waktu}: Rp ${formatRupiah(r.nominal)}</div>`;
-                    });
+            const itemRef = ref(db, 'invoiceBBS/transaksi/' + id);
+            update(itemRef, {
+                status: "Belum Dibayar",
+                nominalPengajuanKasir: null,
+                notifAdminDilihat: true
+            }).then(() => {
+                alert(`Pembayaran "${itemKonfirmasiData.keterangan}" dari kasir ditolak.`);
+                let sisaAntrean = listKonfirmasiAdmin.filter(x => x.id !== id);
+                if (sisaAntrean.length > 0) {
+                    tampilkanModalKonfirmasiAdmin(sisaAntrean);
+                } else {
+                    document.getElementById("modalKonfirmasiAdmin").style.display = "none";
                 }
+            }).catch((err) => {
+                alert("Gagal menolak: " + err.message);
+            });
+        }
 
-                const card = `
-                    <div class="transaksi-card" style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; background: #ffffff; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-                        <div style="color: #000000; font-weight: bold; font-size: 13px;">
-                            📅 ${formatTanggalIndo(item.tanggal)}
-                        </div>
-                        <div style="margin-top: 6px; font-size: 14px;">
-                            <span class="${tipeClass}">[${tipeText}]</span> 
-                            <b>${item.keterangan}</b>
-                        </div>
-                        <div style="margin-top: 6px; font-size: 13px; color: #334155;">
-                            Tot: Rp ${formatRupiah(item.total)} | 
-                            <b style="color: ${item.tipe === 'invoice' ? '#00c853' : '#ff1744'};">Sisa: Rp ${formatRupiah(sisaNominal)}</b>
-                            ${listRiwayatAdmin}
-                        </div>
-                        <div style="margin-top: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px dashed #e2e8f0; padding-top: 8px;">
-                            <div>${kolomAksi}</div>
-                            ${tombolEditHapus}
-                        </div>
-                    </div>
-                `;
-                containerUtama.innerHTML += card;
+        // --- HAPUS DATA ---
+        window.konfirmasiHapus = function(id, keterangan, total) {
+            targetHapusId = id;
+            document.getElementById("dangerInfoText").innerHTML = `Data: <b>${keterangan}</b><br>Total: <b>Rp ${formatRupiah(total)}</b><br><br>Data lunas ini akan dihapus permanen.`;
+            document.getElementById("dangerModal").style.display = "block";
+        }
+
+        window.tutupDangerModal = function() {
+            targetHapusId = null;
+            document.getElementById("dangerModal").style.display = "none";
+        }
+
+        window.eksekusiHapusData = function() {
+            if (!targetHapusId) return;
+
+            const itemRef = ref(db, 'invoiceBBS/transaksi/' + targetHapusId);
+            remove(itemRef).then(() => {
+                tutupDangerModal();
+                alert("Data berhasil dihapus dari sistem.");
+            }).catch((error) => {
+                alert("Gagal menghapus data: " + error.message);
+                tutupDangerModal();
+            });
+        }
+
+        // --- LISTENER REALTIME FIREBASE ---
+        const dbRef = ref(db, 'invoiceBBS/transaksi');
+        onValue(dbRef, (snapshot) => {
+            const data = snapshot.val();
+            cacheDataTransaksi = data || {};
+            
+            let sisaInv = 0, countInv = 0;
+            let sisaTag = 0, countTag = 0;
+            let antreanBaruBelumDilihat = [];
+            let adaTransaksiDitampilkan = false;
+            
+            const containerUtama = document.getElementById("dataTable");
+            if (containerUtama) containerUtama.innerHTML = "";
+
+            if (data) {
+                const entries = Object.entries(data).sort(([, a], [, b]) => {
+                    const tglA = new Date(a.tanggal || 0).getTime();
+                    const tglB = new Date(b.tanggal || 0).getTime();
+                    return tglB - tglA; 
+                });
+
+                entries.forEach(([id, item]) => {
+                    const sisaNominal = Number(item.sisa) || 0;
+
+                    if (item.tipe === 'invoice') {
+                        if (sisaNominal > 0) sisaInv += sisaNominal;
+                        countInv++;
+                    } else if (item.tipe === 'tagihan') {
+                        if (sisaNominal > 0) sisaTag += sisaNominal;
+                        countTag++;
+                    }
+
+                    if (item.status === "Menunggu Konfirmasi" && item.notifAdminDilihat === false) {
+                        antreanBaruBelumDilihat.push({ id, ...item });
+                    }
+
+                    if (containerUtama) {
+                        adaTransaksiDitampilkan = true;
+
+                        let riwayatJson = item.riwayat ? JSON.stringify(item.riwayat).replace(/"/g, '&quot;') : '[]';
+                        let tipeClass = item.tipe === 'invoice' ? 'badge-invoice' : 'badge-tagihan';
+                        let tipeText = item.tipe === 'invoice' ? 'INVOICE' : 'TAGIHAN';
+
+                        let kolomAksi = "";
+                        if (item.status === "Menunggu Konfirmasi") {
+                            kolomAksi = `<span class="badge-menunggu-konfirmasi" onclick="bukaKonfirmasiManual('${id}')">BUTUH KONFIRMASI</span>`;
+                        } else if (sisaNominal <= 0) {
+                            kolomAksi = `<span class="badge-lunas" style="background:#16a34a; color:#ffffff; padding:4px 10px; border-radius:5px; font-size:11px; font-weight:bold;">✅ LUNAS</span>`;
+                        } else {
+                            kolomAksi = `<span class="badge-belum-lunas-cicil" onclick="bukaCicilModal('${id}', ${item.total}, ${item.dibayar}, ${riwayatJson})">BELUM DIBAYAR</span>`;
+                        }
+
+                        let tombolEditHapus = `
+                            <div style="display: flex; gap: 6px;">
+                                <button onclick="bukaEditModal('${id}')" style="background:#f59e0b; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-size:12px; font-weight:bold; cursor:pointer;">✏️ Edit</button>
+                                <button onclick="hapusTransaksi('${id}')" style="background:#ef4444; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-size:12px; font-weight:bold; cursor:pointer;">🗑️ Hapus</button>
+                            </div>
+                        `;
+
+                        // Tampilkan warna riwayat (Biru/Hijau) jika ada properti r.warna
+                        let listRiwayatAdmin = "";
+                        let listRiwayat = item.riwayat ? Object.values(item.riwayat) : [];
+                        if (listRiwayat.length > 0) {
+                            listRiwayat.forEach((r) => {
+                                const warnaTeks = r.warna || "#555";
+                                const ketebalan = r.warna ? "font-weight:bold;" : "";
+                                listRiwayatAdmin += `<div style="font-size:11px; color:${warnaTeks}; ${ketebalan} margin-top:2px;">• ${r.waktu}: Rp ${formatRupiah(r.nominal)}</div>`;
+                            });
+                        }
+
+                        const card = `
+                            <div class="transaksi-card" style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; background: #ffffff; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+                                <div style="color: #000000; font-weight: bold; font-size: 13px;">
+                                    📅 ${formatTanggalIndo(item.tanggal)}
+                                </div>
+                                <div style="margin-top: 6px; font-size: 14px;">
+                                    <span class="${tipeClass}">[${tipeText}]</span> 
+                                    <b>${item.keterangan}</b>
+                                </div>
+                                <div style="margin-top: 6px; font-size: 13px; color: #334155;">
+                                    Tot: Rp ${formatRupiah(item.total)} | 
+                                    <b style="color: ${item.tipe === 'invoice' ? '#00c853' : '#ff1744'};">Sisa: Rp ${formatRupiah(sisaNominal)}</b>
+                                    ${listRiwayatAdmin}
+                                </div>
+                                <div style="margin-top: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px dashed #e2e8f0; padding-top: 8px;">
+                                    <div>${kolomAksi}</div>
+                                    ${tombolEditHapus}
+                                </div>
+                            </div>
+                        `;
+                        containerUtama.innerHTML += card;
+                    }
+                });
+            }
+
+            if (containerUtama && !adaTransaksiDitampilkan) {
+                containerUtama.innerHTML = `<div style="text-align:center; padding:20px; color:#666;">Belum ada data transaksi.</div>`;
+            }
+
+            if (antreanBaruBelumDilihat.length > 0) {
+                tampilkanModalKonfirmasiAdmin(antreanBaruBelumDilihat);
+            }
+
+            const elAdminInv = document.getElementById("totalInvoiceText");
+            const elAdminTag = document.getElementById("totalTagihanText");
+            if (elAdminInv) elAdminInv.innerText = `Rp ${formatRupiah(sisaInv)}`;
+            if (elAdminTag) elAdminTag.innerText = `Rp ${formatRupiah(sisaTag)}`;
+
+            const elSisaInv = document.getElementById("dirutSisaInvoice");
+            const elSisaTag = document.getElementById("dirutSisaTagihan");
+            const elStatusInvContainer = document.getElementById("dirutStatusInvoiceContainer");
+            const elStatusTagContainer = document.getElementById("dirutStatusTagihanContainer");
+
+            if (elSisaInv) elSisaInv.innerText = `Rp ${formatRupiah(sisaInv)}`;
+            if (elSisaTag) elSisaTag.innerText = `Rp ${formatRupiah(sisaTag)}`;
+
+            if (elStatusInvContainer) {
+                elStatusInvContainer.innerHTML = (countInv > 0 && sisaInv <= 0) 
+                    ? `<span style="background:#2e7d32; color:#fff; padding:2px 8px; border-radius:4px;">✨ SEMUA LUNAS ✨</span>` 
+                    : "";
+            }
+
+            if (elStatusTagContainer) {
+                elStatusTagContainer.innerHTML = (countTag > 0 && sisaTag <= 0) 
+                    ? `<span style="background:#ff1744; color:#fff; padding:2px 8px; border-radius:4px;">✨ SEMUA LUNAS ✨</span>` 
+                    : "";
             }
         });
-    }
-
-    // Jika database kosong
-    if (containerUtama && !adaTransaksiDitampilkan) {
-        containerUtama.innerHTML = `<div style="text-align:center; padding:20px; color:#666;">Belum ada data transaksi.</div>`;
-    }
-
-    // Tampilkan semua pengajuan sekaligus setelah perulangan selesai
-    if (antreanBaruBelumDilihat.length > 0) {
-        tampilkanModalKonfirmasiAdmin(antreanBaruBelumDilihat);
-    }
-
-    // Update Kotak Sticky Admin (Kiri & Kanan)
-    const elAdminInv = document.getElementById("totalInvoiceText");
-    const elAdminTag = document.getElementById("totalTagihanText");
-    if (elAdminInv) elAdminInv.innerText = `Rp ${formatRupiah(sisaInv)}`;
-    if (elAdminTag) elAdminTag.innerText = `Rp ${formatRupiah(sisaTag)}`;
-
-    // Update Ringkasan Dirut (Tetap dipertahankan agar tidak berubah)
-    const elSisaInv = document.getElementById("dirutSisaInvoice");
-    const elSisaTag = document.getElementById("dirutSisaTagihan");
-    const elStatusInvContainer = document.getElementById("dirutStatusInvoiceContainer");
-    const elStatusTagContainer = document.getElementById("dirutStatusTagihanContainer");
-
-    if (elSisaInv) elSisaInv.innerText = `Rp ${formatRupiah(sisaInv)}`;
-    if (elSisaTag) elSisaTag.innerText = `Rp ${formatRupiah(sisaTag)}`;
-
-    if (elStatusInvContainer) {
-        elStatusInvContainer.innerHTML = (countInv > 0 && sisaInv <= 0) 
-            ? `<span style="background:#2e7d32; color:#fff; padding:2px 8px; border-radius:4px;">✨ SEMUA LUNAS ✨</span>` 
-            : "";
-    }
-
-    if (elStatusTagContainer) {
-        elStatusTagContainer.innerHTML = (countTag > 0 && sisaTag <= 0) 
-            ? `<span style="background:#ff1744; color:#fff; padding:2px 8px; border-radius:4px;">✨ SEMUA LUNAS ✨</span>` 
-            : "";
-    }
-});
-
 
         // --- MODAL DIRUT ---
         window.bukaModal = function(tipe) {
-    const modal = document.getElementById("detailModal");
-    const modalTitle = document.getElementById("modalTitle");
-    const modalBody = document.getElementById("modalBody");
-    
-    modalTitle.innerText = tipe === 'invoice' ? "Riwayat Rincian Invoice" : "Riwayat Rincian Tagihan";
-    modalBody.innerHTML = "";
-
-    let adaData = false;
-    Object.values(cacheDataTransaksi).forEach(item => {
-        if (item.tipe === tipe) {
-            adaData = true;
+            const modal = document.getElementById("detailModal");
+            const modalTitle = document.getElementById("modalTitle");
+            const modalBody = document.getElementById("modalBody");
             
-            let statusInfo = (item.status === "Lunas" || item.sisa <= 0) 
-                ? `<span style="color:green; font-weight:bold;">LUNAS</span>` 
-                : `<span style="color:red; font-weight:bold;">${item.status.toUpperCase()}</span>`;
+            modalTitle.innerText = tipe === 'invoice' ? "Riwayat Rincian Invoice" : "Riwayat Rincian Tagihan";
+            modalBody.innerHTML = "";
 
-            let riwayatHTML = "";
-            let listRiwayat = item.riwayat ? Object.values(item.riwayat) : [];
-            if (listRiwayat.length > 0) {
-                listRiwayat.forEach((r, index) => {
-                    riwayatHTML += `<div style="font-size: 11px; color: #555; margin-top: 2px;">• <b>#${index + 1}</b> (${r.waktu}): Rp ${formatRupiah(r.nominal)}</div>`;
-                });
-            } else {
-                riwayatHTML = `<div style="color:gray; font-size: 11px; margin-top: 2px;">Belum ada riwayat cicilan.</div>`;
+            let adaData = false;
+            Object.values(cacheDataTransaksi).forEach(item => {
+                if (item.tipe === tipe) {
+                    adaData = true;
+                    
+                    let statusInfo = (item.status === "Lunas" || item.sisa <= 0) 
+                        ? `<span style="color:green; font-weight:bold;">LUNAS</span>` 
+                        : `<span style="color:red; font-weight:bold;">${item.status.toUpperCase()}</span>`;
+
+                    let riwayatHTML = "";
+                    let listRiwayat = item.riwayat ? Object.values(item.riwayat) : [];
+                    if (listRiwayat.length > 0) {
+                        listRiwayat.forEach((r, index) => {
+                            const warnaTeks = r.warna || "#555";
+                            const ketebalan = r.warna ? "font-weight:bold;" : "";
+                            riwayatHTML += `<div style="font-size: 11px; color: ${warnaTeks}; ${ketebalan} margin-top: 2px;">• <b>#${index + 1}</b> (${r.waktu}): Rp ${formatRupiah(r.nominal)}</div>`;
+                        });
+                    } else {
+                        riwayatHTML = `<div style="color:gray; font-size: 11px; margin-top: 2px;">Belum ada riwayat cicilan.</div>`;
+                    }
+
+                    let tipeClass = item.tipe === 'invoice' ? 'badge-invoice' : 'badge-tagihan';
+                    let tipeText = item.tipe === 'invoice' ? 'INVOICE' : 'TAGIHAN';
+
+                    const card = `
+                        <div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; background: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+                            <div style="color: #000000; font-weight: bold; font-size: 13px;">
+                                📅 ${formatTanggalIndo(item.tanggal)}
+                            </div>
+                            <div style="margin-top: 6px; font-size: 14px;">
+                                <span class="${tipeClass}">[${tipeText}]</span> 
+                                <b>${item.keterangan}</b>
+                            </div>
+                            <div style="margin-top: 6px; font-size: 13px; color: #334155;">
+                                Tot: Rp ${formatRupiah(item.total)} | 
+                                <b style="color: ${item.tipe === 'invoice' ? '#00c853' : '#ff1744'};">Sisa: Rp ${formatRupiah(item.sisa)}</b>
+                                ${riwayatHTML}
+                            </div>
+                            <div style="margin-top: 8px; font-size: 13px;">
+                                Status: ${statusInfo}
+                            </div>
+                        </div>
+                    `;
+                    modalBody.innerHTML += card;
+                }
+            });
+
+            if (!adaData) {
+                modalBody.innerHTML = `<div style="text-align:center; color:gray; padding: 20px;">Belum ada data ${tipe}.</div>`;
             }
 
-            let tipeClass = item.tipe === 'invoice' ? 'badge-invoice' : 'badge-tagihan';
-            let tipeText = item.tipe === 'invoice' ? 'INVOICE' : 'TAGIHAN';
-
-            // CONTAINER CARD 4 BARIS PER ITEM
-            const card = `
-                <div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; background: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-                    <!-- BARIS 1: Hari & Tanggal (Warna Hitam Jelas) -->
-                    <div style="color: #000000; font-weight: bold; font-size: 13px;">
-                        📅 ${formatTanggalIndo(item.tanggal)}
-                    </div>
-                    
-                    <!-- BARIS 2: Detail Keterangan -->
-                    <div style="margin-top: 6px; font-size: 14px;">
-                        <span class="${tipeClass}">[${tipeText}]</span> 
-                        <b>${item.keterangan}</b>
-                    </div>
-                    
-                    <!-- BARIS 3: Nominal & Riwayat Pembayaran -->
-                    <div style="margin-top: 6px; font-size: 13px; color: #334155;">
-                        Tot: Rp ${formatRupiah(item.total)} | 
-                        <b style="color: ${item.tipe === 'invoice' ? '#00c853' : '#ff1744'};">Sisa: Rp ${formatRupiah(item.sisa)}</b>
-                        ${riwayatHTML}
-                    </div>
-                    
-                    <!-- BARIS 4: Status -->
-                    <div style="margin-top: 8px; font-size: 13px;">
-                        Status: ${statusInfo}
-                    </div>
-                </div>
-            `;
-            modalBody.innerHTML += card;
+            modal.style.display = "block";
         }
-    });
 
-    if (!adaData) {
-        modalBody.innerHTML = `<div style="text-align:center; color:gray; padding: 20px;">Belum ada data ${tipe}.</div>`;
-    }
-
-    modal.style.display = "block";
-}
-
-window.tutupModal = function() {
-    document.getElementById("detailModal").style.display = "none";
-}
+        window.tutupModal = function() {
+            document.getElementById("detailModal").style.display = "none";
+        }
 
         function formatTanggalIndo(tanggalStr) {
-    if (!tanggalStr) return '-';
-    
-    const d = new Date(tanggalStr);
-    
-    // Jika format tanggal valid (contoh: YYYY-MM-DD atau ISO String)
-    if (!isNaN(d.getTime())) {
-        return d.toLocaleDateString('id-ID', {
-            weekday: 'long',
-            day: 'numeric',
-            month: 'long',
-            year: 'numeric'
-        });
-    }
-    
-    // Fallback jika item.tanggal berupa teks biasa
-    return tanggalStr;
-}
+            if (!tanggalStr) return '-';
+            const d = new Date(tanggalStr);
+            if (!isNaN(d.getTime())) {
+                return d.toLocaleDateString('id-ID', {
+                    weekday: 'long',
+                    day: 'numeric',
+                    month: 'long',
+                    year: 'numeric'
+                });
+            }
+            return tanggalStr;
+        }
 
-
-// --- FUNGSI KIRIM EMAIL VIA EMAILJS (KIRIM KE 2 EMAIL SEPARATELY) ---
+        // --- FUNGSI KIRIM EMAIL VIA EMAILJS ---
         function kirimEmailKeKasir(nominalTagihanTotal) {
             const listEmail = [
                 "alifalfasyafawwaz@gmail.com",
@@ -1178,7 +1370,6 @@ window.tutupModal = function() {
 
             const nominalFormatted = formatRupiah(nominalTagihanTotal);
 
-            // Kirim ke masing-masing email menggunakan looping
             listEmail.forEach((emailTujuan) => {
                 const emailParams = {
                     to_email: emailTujuan,
@@ -1197,175 +1388,162 @@ window.tutupModal = function() {
 
         let activeEditId = null;
 
-// Auto-format Rupiah saat mengedit Total Nominal
-const inputEditTotal = document.getElementById("editTotal");
-if (inputEditTotal) {
-    inputEditTotal.addEventListener("input", function () {
-        let angkaMurni = this.value.replace(/[^0-9]/g, "");
-        this.value = angkaMurni ? formatRupiah(angkaMurni) : "";
-    });
-}
-
-// Buka Modal Edit & isi otomatis dari cacheDataTransaksi
-window.bukaEditModal = function(id) {
-    const item = cacheDataTransaksi[id];
-    if (!item) return alert("Data transaksi tidak ditemukan!");
-
-    activeEditId = id;
-    document.getElementById("editTanggal").value = item.tanggal || "";
-    document.getElementById("editTipe").value = item.tipe || "tagihan";
-    document.getElementById("editKeterangan").value = item.keterangan || "";
-    document.getElementById("editTotal").value = formatRupiah(item.total || 0);
-
-    document.getElementById("modalEditTransaksi").style.display = "block";
-};
-
-window.tutupEditModal = function() {
-    activeEditId = null;
-    document.getElementById("modalEditTransaksi").style.display = "none";
-};
-
-// Simpan Perubahan ke Firebase
-window.simpanEditTransaksi = function() {
-    if (!activeEditId) return;
-    const itemLama = cacheDataTransaksi[activeEditId];
-
-    const tanggalBaru = document.getElementById("editTanggal").value;
-    const tipeBaru = document.getElementById("editTipe").value;
-    const keteranganBaru = document.getElementById("editKeterangan").value.trim();
-    const totalStr = document.getElementById("editTotal").value;
-    const totalBaru = parseFloat(totalStr.replace(/\./g, '').replace(/[^0-9]/g, '')) || 0;
-    const sudahDibayar = itemLama.dibayar || 0;
-
-    if (!tanggalBaru || !keteranganBaru || totalBaru <= 0) {
-        return alert("Lengkapi semua data dengan benar!");
-    }
-    if (totalBaru < sudahDibayar) {
-        return alert(`Total baru tidak boleh lebih kecil dari jumlah yang sudah dibayar (Rp ${formatRupiah(sudahDibayar)})!`);
-    }
-
-    // Hitung ulang sisa & sesuaikan status otomatis
-    const sisaBaru = totalBaru - sudahDibayar;
-    let statusBaru = itemLama.status;
-    if (statusBaru !== "Menunggu Konfirmasi") {
-        statusBaru = sisaBaru <= 0 ? "Lunas" : "Belum Dibayar";
-    }
-
-    const itemRef = ref(db, 'invoiceBBS/transaksi/' + activeEditId);
-    update(itemRef, {
-        tanggal: tanggalBaru,
-        tipe: tipeBaru,
-        keterangan: keteranganBaru,
-        total: totalBaru,
-        sisa: sisaBaru,
-        status: statusBaru
-    }).then(() => {
-        alert("Transaksi berhasil diperbarui!");
-        tutupEditModal();
-    }).catch((err) => {
-        alert("Gagal mengedit transaksi: " + err.message);
-    });
-};
-
-window.bukaModalRincianTagihan = function() {
-    const wadahList = document.getElementById("isiRincianTagihan");
-    const elGrandTotal = document.getElementById("grandTotalRincianTagihan");
-    
-    // Daftar nama yang dipatenkan
-    const daftarNamaPaten = ["TRINATA", "TRINATHA", "AGUS", "MISJAYA", "DONI", "SPW", "SJM"];
-
-    // Siapkan wadah awal untuk semua nama paten (nilai awal 0)
-    let rekapPerNama = {};
-    daftarNamaPaten.forEach((nama) => {
-        rekapPerNama[nama] = 0;
-    });
-    let totalLainnya = 0;
-    let grandTotal = 0;
-
-    // Ambil semua data dari cacheDataTransaksi
-    const semuaData = Object.values(cacheDataTransaksi || {});
-
-    semuaData.forEach((item) => {
-        const sisaNominal = Number(item.sisa) || 0;
-
-        // Filter hanya yang bertipe 'tagihan' dan belum lunas (sisa > 0)
-        if (item.tipe === 'tagihan' && sisaNominal > 0) {
-            const teksPencarian = `${item.nama || ""} ${item.keterangan || ""}`.toUpperCase();
-
-            // Cari apakah teks mengandung salah satu dari 6 nama paten (sebagai kata utuh)
-            const namaCocok = daftarNamaPaten.find((nama) => {
-                const regex = new RegExp(`\\b${nama}\\b`, "i");
-                return regex.test(teksPencarian);
+        const inputEditTotal = document.getElementById("editTotal");
+        if (inputEditTotal) {
+            inputEditTotal.addEventListener("input", function () {
+                let angkaMurni = this.value.replace(/[^0-9]/g, "");
+                this.value = angkaMurni ? formatRupiah(angkaMurni) : "";
             });
+        }
 
-            if (namaCocok) {
-                rekapPerNama[namaCocok] += sisaNominal;
-            } else {
-                totalLainnya += sisaNominal;
+        window.bukaEditModal = function(id) {
+            const item = cacheDataTransaksi[id];
+            if (!item) return alert("Data transaksi tidak ditemukan!");
+
+            activeEditId = id;
+            document.getElementById("editTanggal").value = item.tanggal || "";
+            document.getElementById("editTipe").value = item.tipe || "tagihan";
+            document.getElementById("editKeterangan").value = item.keterangan || "";
+            document.getElementById("editTotal").value = formatRupiah(item.total || 0);
+
+            document.getElementById("modalEditTransaksi").style.display = "block";
+        };
+
+        window.tutupEditModal = function() {
+            activeEditId = null;
+            document.getElementById("modalEditTransaksi").style.display = "none";
+        };
+
+        window.simpanEditTransaksi = function() {
+            if (!activeEditId) return;
+            const itemLama = cacheDataTransaksi[activeEditId];
+
+            const tanggalBaru = document.getElementById("editTanggal").value;
+            const tipeBaru = document.getElementById("editTipe").value;
+            const keteranganBaru = document.getElementById("editKeterangan").value.trim();
+            const totalStr = document.getElementById("editTotal").value;
+            const totalBaru = parseFloat(totalStr.replace(/\./g, '').replace(/[^0-9]/g, '')) || 0;
+            const sudahDibayar = itemLama.dibayar || 0;
+
+            if (!tanggalBaru || !keteranganBaru || totalBaru <= 0) {
+                return alert("Lengkapi semua data dengan benar!");
+            }
+            if (totalBaru < sudahDibayar) {
+                return alert(`Total baru tidak boleh lebih kecil dari jumlah yang sudah dibayar (Rp ${formatRupiah(sudahDibayar)})!`);
             }
 
-            grandTotal += sisaNominal;
-        }
-    });
+            const sisaBaru = totalBaru - sudahDibayar;
+            let statusBaru = itemLama.status;
+            if (statusBaru !== "Menunggu Konfirmasi") {
+                statusBaru = sisaBaru <= 0 ? "Lunas" : "Belum Dibayar";
+            }
 
-    // Ubah ke array untuk ditampilkan (urutkan dari total terbesar ke terkecil)
-    let daftarTampil = daftarNamaPaten
-        .map((nama) => ({ namaTampil: nama, totalSisa: rekapPerNama[nama] }))
-        .filter((row) => row.totalSisa > 0)
-        .sort((a, b) => b.totalSisa - a.totalSisa);
-
-    // Jika ada tagihan di luar 6 nama di atas, tampilkan di paling bawah sebagai "LAINNYA"
-    if (totalLainnya > 0) {
-        daftarTampil.push({ namaTampil: "LAINNYA", totalSisa: totalLainnya });
-    }
-
-    if (daftarTampil.length === 0) {
-        wadahList.innerHTML = `<div style="text-align:center; padding: 20px; color: #64748b;">Tidak ada sisa tagihan saat ini.</div>`;
-    } else {
-        let html = "";
-        daftarTampil.forEach((row) => {
-            html += `
-                <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 8px; border-bottom: 1px dashed #e2e8f0;">
-                    <span style="font-weight: 700; color: #1e293b; font-size: 14px;">${row.namaTampil}</span>
-                    <span style="font-weight: bold; color: #dc2626; font-size: 14px;">Rp ${formatRupiah(row.totalSisa)}</span>
-                </div>
-            `;
-        });
-        wadahList.innerHTML = html;
-    }
-
-    elGrandTotal.innerText = `Rp ${formatRupiah(grandTotal)}`;
-    document.getElementById("modalRincianTagihan").style.display = "flex";
-};
-
-window.tutupModalRincianTagihan = function() {
-    document.getElementById("modalRincianTagihan").style.display = "none";
-};
-
-// Menutup modal jika user klik area gelap di luar kotak pop-up
-window.addEventListener("click", function(event) {
-    const modal = document.getElementById("modalRincianTagihan");
-    if (event.target === modal) {
-        window.tutupModalRincianTagihan();
-    }
-});
-
-// Hapus Transaksi dari Firebase
-window.hapusTransaksi = function(id) {
-    const item = cacheDataTransaksi[id];
-    const namaItem = item ? item.keterangan : "transaksi ini";
-
-    if (confirm(`Yakin ingin menghapus "${namaItem}" secara permanen?`)) {
-        const itemRef = ref(db, 'invoiceBBS/transaksi/' + id);
-        remove(itemRef)
-            .then(() => {
-                alert("Transaksi berhasil dihapus!");
-            })
-            .catch((err) => {
-                alert("Gagal menghapus transaksi: " + err.message);
+            const itemRef = ref(db, 'invoiceBBS/transaksi/' + activeEditId);
+            update(itemRef, {
+                tanggal: tanggalBaru,
+                tipe: tipeBaru,
+                keterangan: keteranganBaru,
+                total: totalBaru,
+                sisa: sisaBaru,
+                status: statusBaru
+            }).then(() => {
+                alert("Transaksi berhasil diperbarui!");
+                tutupEditModal();
+            }).catch((err) => {
+                alert("Gagal mengedit transaksi: " + err.message);
             });
-    }
-};
+        };
+
+        window.bukaModalRincianTagihan = function() {
+            const wadahList = document.getElementById("isiRincianTagihan");
+            const elGrandTotal = document.getElementById("grandTotalRincianTagihan");
+            
+            const daftarNamaPaten = ["TRINATA", "AGUS", "MISJAYA", "DONI", "SPW", "SJM"];
+
+            let rekapPerNama = {};
+            daftarNamaPaten.forEach((nama) => {
+                rekapPerNama[nama] = 0;
+            });
+            let totalLainnya = 0;
+            let grandTotal = 0;
+
+            const semuaData = Object.values(cacheDataTransaksi || {});
+
+            semuaData.forEach((item) => {
+                const sisaNominal = Number(item.sisa) || 0;
+
+                if (item.tipe === 'tagihan' && sisaNominal > 0) {
+                    const teksPencarian = `${item.nama || ""} ${item.keterangan || ""}`.toUpperCase();
+
+                    const namaCocok = daftarNamaPaten.find((nama) => {
+                        const regex = new RegExp(`\\b${nama}\\b`, "i");
+                        return regex.test(teksPencarian);
+                    });
+
+                    if (namaCocok) {
+                        rekapPerNama[namaCocok] += sisaNominal;
+                    } else {
+                        totalLainnya += sisaNominal;
+                    }
+
+                    grandTotal += sisaNominal;
+                }
+            });
+
+            let daftarTampil = daftarNamaPaten
+                .map((nama) => ({ namaTampil: nama, totalSisa: rekapPerNama[nama] }))
+                .filter((row) => row.totalSisa > 0)
+                .sort((a, b) => b.totalSisa - a.totalSisa);
+
+            if (totalLainnya > 0) {
+                daftarTampil.push({ namaTampil: "LAINNYA", totalSisa: totalLainnya });
+            }
+
+            if (daftarTampil.length === 0) {
+                wadahList.innerHTML = `<div style="text-align:center; padding: 20px; color: #64748b;">Tidak ada sisa tagihan saat ini.</div>`;
+            } else {
+                let html = "";
+                daftarTampil.forEach((row) => {
+                    html += `
+                        <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 8px; border-bottom: 1px dashed #e2e8f0;">
+                            <span style="font-weight: 700; color: #1e293b; font-size: 14px;">${row.namaTampil}</span>
+                            <span style="font-weight: bold; color: #dc2626; font-size: 14px;">Rp ${formatRupiah(row.totalSisa)}</span>
+                        </div>
+                    `;
+                });
+                wadahList.innerHTML = html;
+            }
+
+            elGrandTotal.innerText = `Rp ${formatRupiah(grandTotal)}`;
+            document.getElementById("modalRincianTagihan").style.display = "flex";
+        };
+
+        window.tutupModalRincianTagihan = function() {
+            document.getElementById("modalRincianTagihan").style.display = "none";
+        };
+
+        window.addEventListener("click", function(event) {
+            const modal = document.getElementById("modalRincianTagihan");
+            if (event.target === modal) {
+                window.tutupModalRincianTagihan();
+            }
+        });
+
+        window.hapusTransaksi = function(id) {
+            const item = cacheDataTransaksi[id];
+            const namaItem = item ? item.keterangan : "transaksi ini";
+
+            if (confirm(`Yakin ingin menghapus "${namaItem}" secara permanen?`)) {
+                const itemRef = ref(db, 'invoiceBBS/transaksi/' + id);
+                remove(itemRef)
+                    .then(() => {
+                        alert("Transaksi berhasil dihapus!");
+                    })
+                    .catch((err) => {
+                        alert("Gagal menghapus transaksi: " + err.message);
+                    });
+            }
+        };
     </script>
 </body>
 </html>
